@@ -171,6 +171,114 @@ object MuseBridgeJs {
               );
             }
           };
+
+          // --- Best-effort Token Quota Reader (Settings -> General -> Usage) ---
+          var lastTokenKey = '';
+          var tokenCheckActive = false;
+          var tokenStep = 0;
+          var tokenTries = 0;
+
+          function cleanTxt(s, max) {
+            return String(s || '').replace(/\s+/g, ' ').trim().slice(0, max || 120);
+          }
+
+          function extractTokenQuota(text) {
+            var t = String(text || '');
+            if (!/usage|pemakaian/i.test(t) || !/token/i.test(t)) return null;
+            var idx = t.search(/usage|pemakaian/i);
+            var block = t.slice(idx, idx + 1600);
+            var unlimited = /unlimited/i.test(block);
+            var usedMatch = block.match(/(\d{1,3})\s*%\s*(used|terpakai|digunakan)/i);
+            var remMatch = block.match(/(\d{1,3})\s*%\s*(sisa|remaining|tersisa|left|remains)/i);
+            var usedPct = usedMatch ? parseInt(usedMatch[1], 10) : null;
+            var remainingPct = remMatch ? parseInt(remMatch[1], 10) : null;
+            if (usedPct !== null && (usedPct < 0 || usedPct > 100)) usedPct = null;
+            if (remainingPct !== null && (remainingPct < 0 || remainingPct > 100)) remainingPct = null;
+            if (remainingPct === null && usedPct !== null) remainingPct = 100 - usedPct;
+            if (usedPct === null && remainingPct !== null) usedPct = 100 - remainingPct;
+            if (!unlimited && remainingPct === null) return null;
+
+            var resetText = '';
+            var rm = block.match(/week(?:ly)?\s+limit\s+resets?\s*(?:on|in|at)?\s*([^\n]{1,60})/i) ||
+                     block.match(/resets?\s*(?:on|in|at)?\s*([^\n]{1,60})/i);
+            if (rm) {
+              var r = cleanTxt(rm[1] || rm[0], 60).replace(/^(on|in|at)\s+/i, '').split(/\.|Additional|Upgrade/i)[0].trim();
+              if (r) resetText = 'Reset ' + r;
+            }
+            var additionalText = '';
+            var am = block.match(/additional\s+tokens?[\s\S]{0,140}/i);
+            if (am) {
+              additionalText = cleanTxt(am[0], 140).split(/Never expires|Upgrade|Language/i)[0].trim();
+            }
+            var plan = '';
+            var pm = block.match(/(free|power|maximum)\s*plan/i);
+            if (pm) plan = pm[1].charAt(0).toUpperCase() + pm[1].slice(1);
+            return {
+              remainingPct: remainingPct,
+              usedPct: usedPct,
+              plan: plan,
+              resetText: resetText,
+              additionalText: additionalText,
+              unlimited: !!unlimited
+            };
+          }
+
+          function scanTokenQuota() {
+            try {
+              if (!document.body) return false;
+              if (!/usage|pemakaian/i.test(document.body.textContent || '')) return false;
+              var data = extractTokenQuota(document.body.innerText || '');
+              if (!data) return false;
+              var key = JSON.stringify(data);
+              if (key === lastTokenKey) return true;
+              lastTokenKey = key;
+              if (window.MuseAndroidBridge && window.MuseAndroidBridge.onTokenQuota) {
+                window.MuseAndroidBridge.onTokenQuota(key);
+              }
+              return true;
+            } catch (e) {
+              return false;
+            }
+          }
+
+          function findClickableLabel(re) {
+            var els = document.querySelectorAll('button, [role="button"], a, [role="menuitem"]');
+            for (var i = 0; i < els.length; i++) {
+              var txt = (els[i].innerText || '').trim();
+              if (txt.length > 0 && txt.length < 40 && re.test(txt)) return els[i];
+            }
+            return null;
+          }
+
+          function tokenTick() {
+            if (scanTokenQuota()) {
+              tokenCheckActive = false;
+              return;
+            }
+            if (!tokenCheckActive) return;
+            tokenTries += 1;
+            if (tokenTries > 14) {
+              tokenCheckActive = false;
+              return;
+            }
+            if (tokenStep === 0) {
+              var sbtn = findClickableLabel(/^(settings|pengaturan)$/i);
+              if (sbtn) { sbtn.click(); tokenStep = 1; }
+            } else if (tokenStep === 1) {
+              var gtab = findClickableLabel(/^(general|umum)$/i);
+              if (gtab) { gtab.click(); tokenStep = 2; }
+            }
+          }
+
+          window.__museRequestTokenCheck = function () {
+            tokenCheckActive = true;
+            tokenStep = 0;
+            tokenTries = 0;
+            lastTokenKey = '';
+            tokenTick();
+          };
+
+          setInterval(tokenTick, 4500);
         })();
     """.trimIndent()
 }

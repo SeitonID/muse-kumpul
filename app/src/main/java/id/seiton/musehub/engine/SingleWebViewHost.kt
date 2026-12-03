@@ -1,12 +1,18 @@
 package id.seiton.musehub.engine
 
 import android.annotation.SuppressLint
+import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -16,6 +22,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import id.seiton.musehub.data.HubRepository
 import id.seiton.musehub.model.CookieItem
+import id.seiton.musehub.model.TokenInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -45,6 +52,8 @@ class SingleWebViewHost(
     private val context: Context,
     private val repository: HubRepository,
     private val onLoginStateChanged: (accountId: String, loggedIn: Boolean) -> Unit,
+    private val onTokenQuotaFound: (accountId: String, token: TokenInfo) -> Unit = { _, _ -> },
+    private val onStatusNotice: (String) -> Unit = {},
 ) {
     companion object {
         const val MUSE_URL = "https://muse.ai"
@@ -62,12 +71,31 @@ class SingleWebViewHost(
         private set
 
     private var webView: WebView? = null
+    var onFileChooserRequested: ((ValueCallback<Array<Uri>>, Intent) -> Unit)? = null
 
     inner class JsBridge {
         @JavascriptInterface
         fun onDiscussionReply(requestId: String, ok: Boolean, content: String, error: String) {
             val deferred = pendingReplies.remove(requestId) ?: return
             deferred.complete(PromptReplyResult(ok = ok, content = content, error = error))
+        }
+
+        @JavascriptInterface
+        fun onTokenQuota(jsonStr: String) {
+            val accId = activeAccountId ?: return
+            try {
+                val o = JSONObject(jsonStr)
+                val info = TokenInfo(
+                    tier = o.optString("plan", "").ifBlank { "Free" },
+                    plan = o.optString("plan", ""),
+                    remainingPct = if (o.has("remainingPct") && !o.isNull("remainingPct")) o.optInt("remainingPct") else null,
+                    usedPct = if (o.has("usedPct") && !o.isNull("usedPct")) o.optInt("usedPct") else null,
+                    resetText = o.optString("resetText", ""),
+                    additionalText = o.optString("additionalText", ""),
+                    unlimited = o.optBoolean("unlimited", false),
+                )
+                onTokenQuotaFound(accId, info)
+            } catch (_: Exception) {}
         }
     }
 
@@ -85,7 +113,57 @@ class SingleWebViewHost(
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             addJavascriptInterface(JsBridge(), "MuseAndroidBridge")
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?,
+                ): Boolean {
+                    val cb = filePathCallback ?: return false
+                    val handler = onFileChooserRequested
+                    if (handler == null) {
+                        cb.onReceiveValue(null)
+                        return false
+                    }
+                    val intent = try {
+                        fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                    } catch (_: Exception) {
+                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                    }
+                    handler(cb, intent)
+                    return true
+                }
+            }
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                try {
+                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                    if (dm != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                        val req = DownloadManager.Request(Uri.parse(url)).apply {
+                            setMimeType(mimeType)
+                            val cookie = CookieManager.getInstance().getCookie(url)
+                            if (!cookie.isNullOrBlank()) addRequestHeader("Cookie", cookie)
+                            addRequestHeader("User-Agent", userAgent)
+                            setTitle(fileName)
+                            setDescription("Mengunduh dari Muse Hub")
+                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                        }
+                        dm.enqueue(req)
+                        onStatusNotice("Mengunduh $fileName ke folder Downloads...")
+                    } else {
+                        onStatusNotice("Format download ini tidak didukung DownloadManager.")
+                    }
+                } catch (e: Exception) {
+                    onStatusNotice("Download gagal: ${e.message}")
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
                     view: WebView?,
@@ -216,6 +294,27 @@ class SingleWebViewHost(
             ok = false,
             error = "Timeout menunggu balasan dari WebView Muse.",
         )
+    }
+
+    suspend fun requestTokenCheck(accountId: String) {
+        switchToAccount(accountId)
+        mainHandler.post {
+            val wv = getOrCreateWebView()
+            wv.evaluateJavascript("${MuseBridgeJs.SCRIPT}\nif (window.__museRequestTokenCheck) window.__museRequestTokenCheck();", null)
+        }
+    }
+
+    fun goBack() {
+        mainHandler.post {
+            val wv = webView ?: return@post
+            if (wv.canGoBack()) wv.goBack()
+        }
+    }
+
+    fun reload() {
+        mainHandler.post {
+            webView?.reload()
+        }
     }
 
     fun destroy() {

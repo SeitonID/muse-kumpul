@@ -116,8 +116,12 @@ class HubRepository(private val baseDir: File) {
                     val token = tokObj?.let {
                         TokenInfo(
                             tier = it.optString("tier", "Free (0B)"),
+                            plan = it.optString("plan", ""),
                             remainingPct = if (it.has("remainingPct") && !it.isNull("remainingPct")) it.optInt("remainingPct") else null,
                             usedPct = if (it.has("usedPct") && !it.isNull("usedPct")) it.optInt("usedPct") else null,
+                            resetText = it.optString("resetText", ""),
+                            additionalText = it.optString("additionalText", ""),
+                            unlimited = it.optBoolean("unlimited", false),
                             updatedAt = it.optString("updatedAt", ""),
                         )
                     }
@@ -169,8 +173,12 @@ class HubRepository(private val baseDir: File) {
                             "token",
                             JSONObject().apply {
                                 put("tier", a.token.tier)
+                                put("plan", a.token.plan)
                                 if (a.token.remainingPct != null) put("remainingPct", a.token.remainingPct)
                                 if (a.token.usedPct != null) put("usedPct", a.token.usedPct)
+                                put("resetText", a.token.resetText)
+                                put("additionalText", a.token.additionalText)
+                                put("unlimited", a.token.unlimited)
                                 put("updatedAt", a.token.updatedAt)
                             }
                         )
@@ -221,6 +229,44 @@ class HubRepository(private val baseDir: File) {
         val today = todayDate()
         val cnt = if (acc.repliesDate == today) acc.repliesToday + 1 else 1
         acc.copy(repliesDate = today, repliesToday = cnt)
+    }
+
+    fun updateAccountToken(id: String, token: TokenInfo): MuseAccount? = updateAccount(id) { acc ->
+        acc.copy(token = token.copy(updatedAt = token.updatedAt.ifBlank { nowIso() }))
+    }
+
+    /**
+     * Bulk imports multiple session JSON files (e.g. from seiton_suite/sessions/*.json).
+     * Matches existing account by email if present; otherwise creates a new account slot automatically.
+     * Returns Pair(createdCount, updatedCount).
+     */
+    fun bulkImportCookieJsons(items: List<Pair<String, String>>): Pair<Int, Int> = synchronized(lock) {
+        var created = 0
+        var updated = 0
+        for ((fallbackName, rawJson) in items) {
+            val parsed = try {
+                CookieJsonParser.parse(rawJson)
+            } catch (_: Exception) {
+                continue
+            }
+            if (parsed.cookies.isEmpty()) continue
+            val existing = if (parsed.email.isNotBlank()) {
+                loadAccounts().firstOrNull { it.email.equals(parsed.email, ignoreCase = true) }
+            } else null
+
+            val targetAcc = if (existing != null) {
+                updated++
+                existing
+            } else {
+                val cleanName = parsed.email.substringBefore("@").ifBlank {
+                    fallbackName.substringBeforeLast(".").ifBlank { "Muse" }
+                }.take(24)
+                created++
+                addAccount(name = cleanName, role = "General Assistant", email = parsed.email)
+            }
+            importCookieJson(targetAcc.id, rawJson)
+        }
+        Pair(created, updated)
     }
 
     // ---------------- Per-Account Cookie Vault ----------------
@@ -368,6 +414,13 @@ class HubRepository(private val baseDir: File) {
     fun clearChannel(channelId: String) = synchronized(lock) {
         val list = loadChannels().map { if (it.id == channelId) it.copy(messages = emptyList()) else it }
         saveChannelsLocked(list)
+    }
+
+    fun deleteChannel(channelId: String): Boolean = synchronized(lock) {
+        if (channelId == "umum") return false
+        val list = loadChannels().filterNot { it.id == channelId }
+        saveChannelsLocked(list.ifEmpty { listOf(DiscussionChannel("umum", "#umum", "Ruang diskusi bersama seluruh akun Muse")) })
+        true
     }
 
     // ---------------- Gateway Settings ----------------

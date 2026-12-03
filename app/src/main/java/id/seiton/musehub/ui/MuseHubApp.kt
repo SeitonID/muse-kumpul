@@ -24,13 +24,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -242,6 +247,7 @@ fun MuseHubApp(vm: MuseHubViewModel) {
 private fun AccountsScreen(state: HubUiState, vm: MuseHubViewModel) {
     val context = LocalContext.current
     var pendingImportAccountId by remember { mutableStateOf<String?>(null) }
+    var editingAccount by remember { mutableStateOf<MuseAccount?>(null) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -253,6 +259,23 @@ private fun AccountsScreen(state: HubUiState, vm: MuseHubViewModel) {
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                 if (!text.isNullOrBlank()) vm.importCookieJson(accId, text)
             } catch (_: Exception) {}
+        }
+    }
+
+    val bulkFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val loaded = uris.mapNotNull { uri ->
+                try {
+                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    val name = uri.lastPathSegment?.substringAfterLast("/") ?: "muse.json"
+                    if (!text.isNullOrBlank()) Pair(name, text) else null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (loaded.isNotEmpty()) vm.bulkImportCookieJsons(loaded)
         }
     }
 
@@ -270,6 +293,17 @@ private fun AccountsScreen(state: HubUiState, vm: MuseHubViewModel) {
             }
         }
 
+        item {
+            OutlinedButton(
+                onClick = { bulkFilePicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Bulk Impor Banyak JSON (sessions/*.json)")
+            }
+        }
+
         if (state.accounts.isEmpty()) {
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = DarkCard)) {
@@ -277,7 +311,7 @@ private fun AccountsScreen(state: HubUiState, vm: MuseHubViewModel) {
                         Text("Belum ada akun Muse.", fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Tekan tombol (+) untuk menambah slot akun, lalu impor file JSON cookie dari seiton_suite/sessions/*.json.",
+                            "Tekan tombol (+) untuk menambah slot akun, atau gunakan Bulk Impor Banyak JSON untuk langsung memuat semua sesi dari seitonmuse.",
                             fontSize = 12.sp,
                             color = Color(0xFF8FA3BF),
                         )
@@ -291,14 +325,28 @@ private fun AccountsScreen(state: HubUiState, vm: MuseHubViewModel) {
                 acc = acc,
                 isActive = acc.id == state.activeWebAccountId,
                 onOpen = { vm.openAccountInSingleWebView(acc.id) },
+                onCheckToken = { vm.checkAccountToken(acc.id) },
                 onImportCookie = {
                     pendingImportAccountId = acc.id
                     filePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
                 },
+                onEdit = { editingAccount = acc },
                 onDelete = { vm.deleteAccount(acc.id) },
             )
         }
         item { Spacer(Modifier.height(72.dp)) }
+    }
+
+    val editTarget = editingAccount
+    if (editTarget != null) {
+        EditAccountDialog(
+            account = editTarget,
+            onDismiss = { editingAccount = null },
+            onSave = { name, role, email ->
+                vm.editAccount(editTarget.id, name, role, email)
+                editingAccount = null
+            },
+        )
     }
 }
 
@@ -317,7 +365,9 @@ private fun AccountCard(
     acc: MuseAccount,
     isActive: Boolean,
     onOpen: () -> Unit,
+    onCheckToken: () -> Unit,
     onImportCookie: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = DarkCard)) {
@@ -343,27 +393,73 @@ private fun AccountCard(
                 if (isActive) {
                     Text("AKTIF", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OkGreen)
                 }
+                IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
+                }
             }
             if (acc.email.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(acc.email, fontSize = 12.sp, color = Color(0xFFCBD5E1))
             }
+
+            // Token Quota Bar (v1.1.0)
+            val tok = acc.token
+            if (tok != null && (tok.unlimited || tok.remainingPct != null)) {
+                val rem = if (tok.unlimited) 100 else (tok.remainingPct ?: 0).coerceIn(0, 100)
+                val barColor = when {
+                    rem >= 50 -> OkGreen
+                    rem >= 20 -> Color(0xFFFBBF24)
+                    else -> ErrRed
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        text = if (tok.unlimited) "${tok.plan.ifBlank { "Plan" }} • Unlimited" else "${tok.plan.ifBlank { "Kuota" }} • Sisa $rem%",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = barColor,
+                    )
+                    if (tok.resetText.isNotBlank()) {
+                        Text(tok.resetText, fontSize = 11.sp, color = Color(0xFF8FA3BF))
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { rem / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = barColor,
+                    trackColor = Color(0xFF1E293B),
+                )
+                if (tok.additionalText.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(tok.additionalText, fontSize = 11.sp, color = Color(0xFF94A3B8), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = onOpen,
                     colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131A)),
                 ) {
-                    Text(if (isActive) "Buka Tab Muse" else "Aktifkan")
+                    Text(if (isActive) "Buka" else "Aktifkan", fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = onCheckToken) {
+                    Icon(Icons.Default.DataUsage, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Token", fontSize = 12.sp)
                 }
                 OutlinedButton(onClick = onImportCookie) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Impor JSON")
+                    Text("JSON", fontSize = 12.sp)
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Hapus", tint = ErrRed)
+                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.Delete, contentDescription = "Hapus", tint = ErrRed, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -375,6 +471,7 @@ private fun DiscussionScreen(state: HubUiState, vm: MuseHubViewModel) {
     val activeChannel = state.channels.firstOrNull { it.id == state.activeChannelId } ?: state.channels.firstOrNull()
     var promptText by remember { mutableStateOf("") }
     var rounds by remember { mutableIntStateOf(1) }
+    var showNewChannelDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -398,21 +495,40 @@ private fun DiscussionScreen(state: HubUiState, vm: MuseHubViewModel) {
             }
             FilterChip(
                 selected = false,
+                onClick = { showNewChannelDialog = true },
+                label = { Text("+ Channel") },
+            )
+            FilterChip(
+                selected = false,
                 onClick = { rounds = (rounds % 3) + 1 },
                 label = { Text("$rounds Ronde") },
             )
             TextButton(onClick = { vm.clearActiveChannel() }) {
                 Text("Bersihkan", color = ErrRed, fontSize = 12.sp)
             }
+            if (state.activeChannelId != "umum") {
+                TextButton(onClick = { vm.deleteActiveChannel() }) {
+                    Text("Hapus Ch", color = ErrRed, fontSize = 12.sp)
+                }
+            }
         }
 
-        // Participant chips
+        // Participant & @Semua chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            FilterChip(
+                selected = false,
+                onClick = {
+                    if (!promptText.contains("@Semua", ignoreCase = true)) {
+                        promptText = "@Semua " + promptText.trimStart()
+                    }
+                },
+                label = { Text("@Semua", fontSize = 12.sp, color = AccentCyan) },
+            )
             state.accounts.forEach { acc ->
                 FilterChip(
                     selected = acc.id in state.selectedParticipantIds,
@@ -423,12 +539,24 @@ private fun DiscussionScreen(state: HubUiState, vm: MuseHubViewModel) {
         }
 
         if (state.discussionProgress.isNotEmpty()) {
-            Text(
-                state.discussionProgress,
-                fontSize = 12.sp,
-                color = AccentCyan,
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    state.discussionProgress,
+                    fontSize = 12.sp,
+                    color = AccentCyan,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { vm.cancelDiscussion() }) {
+                    Icon(Icons.Default.Stop, contentDescription = "Stop", tint = ErrRed, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop", color = ErrRed, fontSize = 12.sp)
+                }
+            }
         }
 
         // Messages list
@@ -492,29 +620,85 @@ private fun DiscussionScreen(state: HubUiState, vm: MuseHubViewModel) {
             }
         }
     }
+
+    if (showNewChannelDialog) {
+        var chName by remember { mutableStateOf("") }
+        var chDesc by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewChannelDialog = false },
+            title = { Text("Buat Channel Diskusi") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = chName,
+                        onValueChange = { chName = it },
+                        label = { Text("Nama channel (mis. proyek-a)") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = chDesc,
+                        onValueChange = { chDesc = it },
+                        label = { Text("Deskripsi (opsional)") },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (chName.isNotBlank()) {
+                        vm.createChannel(chName, chDesc)
+                        showNewChannelDialog = false
+                    }
+                }) {
+                    Text("Buat")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewChannelDialog = false }) { Text("Batal") }
+            },
+        )
+    }
 }
 
 @Composable
 private fun SingleWebViewScreen(state: HubUiState, vm: MuseHubViewModel) {
     Column(Modifier.fillMaxSize()) {
-        // Quick Account Switcher bar (1 recycled WebView!)
+        // Quick Account Switcher + Mini Browser Controls (Back, Reload, Cek Token)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(DarkCard)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.accounts.isEmpty()) {
-                Text("Tambah akun di tab Akun terlebih dahulu.", fontSize = 12.sp, color = Color(0xFF8FA3BF))
-            } else {
-                state.accounts.forEach { acc ->
-                    FilterChip(
-                        selected = acc.id == state.activeWebAccountId,
-                        onClick = { vm.openAccountInSingleWebView(acc.id) },
-                        label = { Text("${acc.name} (${acc.tier})", fontSize = 12.sp) },
-                    )
+            IconButton(onClick = { vm.webViewHost.goBack() }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color(0xFFCBD5E1), modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = { vm.webViewHost.reload() }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = Color(0xFFCBD5E1), modifier = Modifier.size(18.dp))
+            }
+            val activeId = state.activeWebAccountId
+            if (activeId != null) {
+                IconButton(onClick = { vm.checkAccountToken(activeId) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.DataUsage, contentDescription = "Cek Token", tint = AccentCyan, modifier = Modifier.size(18.dp))
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (state.accounts.isEmpty()) {
+                    Text("Tambah akun di tab Akun terlebih dahulu.", fontSize = 12.sp, color = Color(0xFF8FA3BF))
+                } else {
+                    state.accounts.forEach { acc ->
+                        FilterChip(
+                            selected = acc.id == state.activeWebAccountId,
+                            onClick = { vm.openAccountInSingleWebView(acc.id) },
+                            label = { Text("${acc.name} (${acc.tier})", fontSize = 12.sp) },
+                        )
+                    }
                 }
             }
         }
@@ -656,6 +840,59 @@ private fun AddAccountDialog(
         confirmButton = {
             Button(onClick = { onCreate(name, selectedRole, email) }) {
                 Text("Tambah")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        },
+    )
+}
+
+@Composable
+private fun EditAccountDialog(
+    account: MuseAccount,
+    onDismiss: () -> Unit,
+    onSave: (name: String, role: String, email: String) -> Unit,
+) {
+    var name by remember { mutableStateOf(account.name) }
+    var email by remember { mutableStateOf(account.email) }
+    var selectedRole by remember { mutableStateOf(account.role) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Profil Akun") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nama Slot") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Email") },
+                    singleLine = true,
+                )
+                Text("Pilih Peran:", fontSize = 12.sp, color = Color(0xFF8FA3BF))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    HubDefaults.ROLE_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = selectedRole == preset.label,
+                            onClick = { selectedRole = preset.label },
+                            label = { Text(preset.label, fontSize = 11.sp) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(name, selectedRole, email) }) {
+                Text("Simpan")
             }
         },
         dismissButton = {

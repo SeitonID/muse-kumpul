@@ -13,6 +13,7 @@ import id.seiton.musehub.engine.UpdateInfo
 import id.seiton.musehub.model.DiscussionChannel
 import id.seiton.musehub.model.GatewaySettings
 import id.seiton.musehub.model.MuseAccount
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,12 +42,28 @@ class MuseHubViewModel(application: Application) : AndroidViewModel(application)
     private val gatewayClient = GatewayClient()
     private val updater = AppUpdater()
 
+    private var discussionJob: Job? = null
+
     val webViewHost = SingleWebViewHost(
         context = application.applicationContext,
         repository = repository,
         onLoginStateChanged = { accId, loggedIn ->
             repository.updateAccount(accId) { it.copy(loggedIn = loggedIn) }
             reloadState()
+        },
+        onTokenQuotaFound = { accId, token ->
+            val updated = repository.updateAccountToken(accId, token)
+            reloadState()
+            if (updated != null) {
+                val pctLabel = if (token.unlimited) "Unlimited" else "sisa ${token.remainingPct ?: 0}%"
+                _uiState.update { it.copy(statusBanner = "Kuota ${updated.name}: $pctLabel ${token.resetText}".trim()) }
+                viewModelScope.launch {
+                    gatewayClient.pushTelemetry(_uiState.value.settings, updated, token)
+                }
+            }
+        },
+        onStatusNotice = { msg ->
+            _uiState.update { it.copy(statusBanner = msg) }
         },
     )
 
@@ -104,6 +121,43 @@ class MuseHubViewModel(application: Application) : AndroidViewModel(application)
         reloadState()
     }
 
+    fun editAccount(accountId: String, name: String, role: String, email: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        repository.updateAccount(accountId) { acc ->
+            acc.copy(
+                name = cleanName,
+                role = role.trim().ifEmpty { acc.role },
+                email = email.trim(),
+            )
+        }
+        _uiState.update { it.copy(statusBanner = "Profil akun '$cleanName' diperbarui.") }
+        reloadState()
+    }
+
+    fun bulkImportCookieJsons(items: List<Pair<String, String>>) {
+        val (created, updated) = repository.bulkImportCookieJsons(items)
+        val total = created + updated
+        _uiState.update {
+            it.copy(
+                statusBanner = if (total > 0) {
+                    "Bulk impor selesai: $created akun baru, $updated akun diperbarui."
+                } else {
+                    "Tidak ada file cookie JSON valid yang berhasil diimpor."
+                }
+            )
+        }
+        reloadState()
+    }
+
+    fun checkAccountToken(accountId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(selectedTab = 2, activeWebAccountId = accountId, statusBanner = "Membuka Usage untuk membaca kuota token...") }
+            webViewHost.requestTokenCheck(accountId)
+            reloadState()
+        }
+    }
+
     fun importCookieJson(accountId: String, rawJson: String) {
         val res = repository.importCookieJson(accountId, rawJson)
         res.onSuccess { parsed ->
@@ -153,20 +207,39 @@ class MuseHubViewModel(application: Application) : AndroidViewModel(application)
         reloadState()
     }
 
+    fun deleteActiveChannel() {
+        val id = _uiState.value.activeChannelId
+        if (repository.deleteChannel(id)) {
+            _uiState.update { it.copy(activeChannelId = "umum", statusBanner = "Channel dihapus.") }
+            reloadState()
+        }
+    }
+
+    fun cancelDiscussion() {
+        discussionJob?.cancel()
+        discussionJob = null
+        _uiState.update { it.copy(discussionProgress = "", statusBanner = "Diskusi dihentikan.") }
+    }
+
     fun runDiscussion(prompt: String, rounds: Int) {
         val st = _uiState.value
         if (st.discussionProgress.isNotEmpty()) return
-        viewModelScope.launch {
-            val res = orchestrator.runDiscussion(
-                channelId = st.activeChannelId,
-                prompt = prompt,
-                selectedIds = st.selectedParticipantIds,
-                rounds = rounds,
-                onStateUpdated = { reloadState() },
-                onProgress = { txt -> _uiState.update { it.copy(discussionProgress = txt) } },
-            )
-            res.onFailure { err ->
-                _uiState.update { it.copy(statusBanner = err.message ?: "Diskusi gagal.") }
+        discussionJob = viewModelScope.launch {
+            try {
+                val res = orchestrator.runDiscussion(
+                    channelId = st.activeChannelId,
+                    prompt = prompt,
+                    selectedIds = st.selectedParticipantIds,
+                    rounds = rounds,
+                    onStateUpdated = { reloadState() },
+                    onProgress = { txt -> _uiState.update { it.copy(discussionProgress = txt) } },
+                )
+                res.onFailure { err ->
+                    _uiState.update { it.copy(statusBanner = err.message ?: "Diskusi gagal.") }
+                }
+            } finally {
+                discussionJob = null
+                _uiState.update { it.copy(discussionProgress = "") }
             }
         }
     }

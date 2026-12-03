@@ -12,8 +12,8 @@ android {
         applicationId = "id.seiton.musehub"
         minSdk = 26
         targetSdk = 35
-        val verCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
-        val verName = (project.findProperty("appVersionName") as String?)?.trim()?.ifEmpty { null } ?: "1.0.0"
+        val verCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 2
+        val verName = (project.findProperty("appVersionName") as String?)?.trim()?.ifEmpty { null } ?: "1.1.0"
         val ghRepo = (project.findProperty("githubRepo") as String?)?.trim()?.ifEmpty { null } ?: "SeitonID/muse-kumpul"
         versionCode = verCode
         versionName = verName

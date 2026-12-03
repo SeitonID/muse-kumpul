@@ -6,6 +6,7 @@ import id.seiton.musehub.engine.MentionRouter
 import id.seiton.musehub.engine.SemVerComparator
 import id.seiton.musehub.engine.TrackerBlocker
 import id.seiton.musehub.model.DiscussionMessage
+import id.seiton.musehub.model.TokenInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -90,5 +91,35 @@ class HubCoreTest {
         assertTrue(SemVerComparator.isNewer("v1.1.0", "1.0.9"))
         assertFalse(SemVerComparator.isNewer("v1.0.1", "1.0.1"))
         assertFalse(SemVerComparator.isNewer("v1.0.0", "1.0.5"))
+    }
+
+    @Test
+    fun bulkImportAndTokenQuotaPersistCorrectly() {
+        val repo = HubRepository(tempFolder.newFolder("hub3"))
+        val (created, updated) = repo.bulkImportCookieJsons(
+            listOf(
+                "acc1.json" to """{"email":"alpha@example.com","tipe_akun":"1B","cookies":[{"name":"sid","value":"a1","domain":".muse.ai"}]}""",
+                "acc2.json" to """{"email":"beta@example.com","tipe_akun":"Free","cookies":[{"name":"sid","value":"b1","domain":".muse.ai"}]}""",
+                "acc1_dup.json" to """{"email":"alpha@example.com","tipe_akun":"1B","cookies":[{"name":"sid","value":"a2","domain":".muse.ai"}]}""",
+            )
+        )
+        assertEquals(2, created)
+        assertEquals(1, updated)
+        val accounts = repo.loadAccounts()
+        assertEquals(2, accounts.size)
+
+        val alpha = accounts.first { it.email == "alpha@example.com" }
+        repo.updateAccountToken(
+            alpha.id,
+            TokenInfo(tier = "Free", plan = "Free", remainingPct = 78, usedPct = 22, resetText = "Reset Dec 8", additionalText = "29B tokens left")
+        )
+        val reloaded = repo.loadAccounts().first { it.id == alpha.id }
+        assertEquals(78, reloaded.token?.remainingPct)
+        assertEquals("Reset Dec 8", reloaded.token?.resetText)
+
+        val ch = repo.createChannel("proyek-x", "Test")
+        assertTrue(ch != null)
+        assertFalse(repo.deleteChannel("umum"))
+        assertTrue(repo.deleteChannel(ch!!.id))
     }
 }

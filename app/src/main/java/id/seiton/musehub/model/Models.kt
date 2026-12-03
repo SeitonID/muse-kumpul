@@ -39,8 +39,12 @@ data class CookieItem(
 
 data class TokenInfo(
     val tier: String = "Free (0B)",
+    val plan: String = "",
     val remainingPct: Int? = null,
     val usedPct: Int? = null,
+    val resetText: String = "",
+    val additionalText: String = "",
+    val unlimited: Boolean = false,
     val updatedAt: String = "",
 )
 
