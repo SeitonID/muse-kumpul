@@ -1,0 +1,79 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Cache deterministic Android debug keystore (keeps update signature consistent)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: muse-android-debug-keystore-v1
+
+      - name: Compute release version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER_NAME="${TAG#v}"
+          else
+            VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
+            TAG="v${VER_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: >
+          gradle assembleDebug --stacktrace
+          -PappVersionName="${{ steps.ver.outputs.name }}"
+          -PappVersionCode="${{ steps.ver.outputs.code }}"
+          -PgithubRepo="${{ github.repository }}"
+
+      - name: Rename APK for Release
+        shell: bash
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk "MuseHub-${{ steps.ver.outputs.tag }}.apk"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseHub-${{ steps.ver.outputs.tag }}-APK
+          path: MuseHub-${{ steps.ver.outputs.tag }}.apk
+
+      - name: Publish GitHub Release (triggers In-App Auto-Update)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Muse Hub Android ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          make_latest: true
+          files: MuseHub-${{ steps.ver.outputs.tag }}.apk
