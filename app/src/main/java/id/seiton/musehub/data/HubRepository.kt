@@ -236,7 +236,7 @@ class HubRepository(private val baseDir: File) {
     }
 
     /**
-     * Bulk imports multiple session JSON files (e.g. from seiton_suite/sessions/*.json).
+     * Bulk imports multiple session JSON files (e.g. from seiton_suite sessions folder).
      * Matches existing account by email if present; otherwise creates a new account slot automatically.
      * Returns Pair(createdCount, updatedCount).
      */
