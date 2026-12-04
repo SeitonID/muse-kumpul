@@ -27,11 +27,18 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      - name: Cache deterministic Android debug keystore (keeps update signature consistent)
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: muse-android-debug-keystore-v1
+      - name: Decode permanent signing keystore from GitHub Secrets
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/musehub-signing.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/musehub-signing.jks" >> "$GITHUB_ENV"
+            echo "Permanent signing keystore decoded successfully."
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 secret not set; falling back to ephemeral debug keystore."
+          fi
 
       - name: Compute release version
         id: ver
@@ -51,7 +58,11 @@ jobs:
       - name: Run Unit Tests
         run: gradle testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
+      - name: Build Signed APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: >
           gradle assembleDebug --stacktrace
           -PappVersionName="${{ steps.ver.outputs.name }}"

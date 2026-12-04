@@ -12,8 +12,8 @@ android {
         applicationId = "id.seiton.musehub"
         minSdk = 26
         targetSdk = 35
-        val verCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 2
-        val verName = (project.findProperty("appVersionName") as String?)?.trim()?.ifEmpty { null } ?: "1.1.0"
+        val verCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 3
+        val verName = (project.findProperty("appVersionName") as String?)?.trim()?.ifEmpty { null } ?: "1.1.1"
         val ghRepo = (project.findProperty("githubRepo") as String?)?.trim()?.ifEmpty { null } ?: "SeitonID/muse-kumpul"
         versionCode = verCode
         versionName = verName
@@ -22,9 +22,38 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val ksFilePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val ksPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+    val ksAlias = System.getenv("ANDROID_KEY_ALIAS")
+    val ksKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+    val hasPersistentSigning = !ksFilePath.isNullOrBlank() &&
+        !ksPassword.isNullOrBlank() &&
+        !ksAlias.isNullOrBlank() &&
+        !ksKeyPassword.isNullOrBlank() &&
+        file(ksFilePath).exists()
+
+    signingConfigs {
+        if (hasPersistentSigning) {
+            create("persistent") {
+                storeFile = file(ksFilePath!!)
+                storePassword = ksPassword
+                keyAlias = ksAlias
+                keyPassword = ksKeyPassword
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
